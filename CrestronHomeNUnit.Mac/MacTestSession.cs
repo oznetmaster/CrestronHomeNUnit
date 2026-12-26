@@ -107,9 +107,23 @@ public sealed class MacTestSession : IAsyncDisposable
     /// <summary>Retains fresh evidence and intent, requires a unique visible control with valid bounds,
     /// then sends exactly one global-coordinate click to its center.
     /// An ambiguous/failed click is not replayed. Use only for explicitly reviewed navigation or device controls.</summary>
-    public async Task ClickAsync(MacSelector selector, CancellationToken token = default)
+    public Task ClickAsync(MacSelector selector, CancellationToken token = default) =>
+        ClickAsync(selector, hierarchy => hierarchy.RequireClickTarget(selector), null, null, token);
+
+    /// <summary>Clicks one calibrated slider track position using fresh bounds and foreground verification.
+    /// The fraction is relative to the fixture-defined track, from zero to one.
+    /// A returned click does not establish the resulting value; verify UI and independent feedback.</summary>
+    public Task SetSliderPositionAsync(MacSliderTrack track, double fraction, CancellationToken token = default)
     {
-        (await CaptureAsync("before-click", token).ConfigureAwait(false)).RequireClickTarget(selector);
+        ArgumentNullException.ThrowIfNull(track);
+        track.Validate(fraction);
+        return ClickAsync(track.Selector, hierarchy => hierarchy.RequireSliderTarget(track, fraction), track, fraction, token);
+    }
+
+    private async Task ClickAsync(MacSelector selector, Func<MacHierarchy, MacClickTarget> resolve,
+        MacSliderTrack? track, double? fraction, CancellationToken token)
+    {
+        resolve(await CaptureAsync("before-click", token).ConfigureAwait(false));
         // Global coordinates must not be dispatched to an app which has lost the foreground.
         var appState = await CommandAsync(HttpMethod.Post, "execute/sync",
             new { script = "macos: queryAppState", args = new[] { new { bundleId = BundleId } } }, token).ConfigureAwait(false);
@@ -117,13 +131,14 @@ public sealed class MacTestSession : IAsyncDisposable
             throw new InvalidOperationException("Crestron Home is not running in the foreground; do not dispatch a global-coordinate click.");
         // Re-read after screenshot latency. Click coordinates are global screen points from this exact hierarchy.
         var hierarchy = await ReadAsync(token).ConfigureAwait(false);
-        var target = hierarchy.RequireClickTarget(selector);
+        var target = resolve(hierarchy);
         byte[] xml = Encoding.UTF8.GetBytes(hierarchy.Xml);
         string sourceFile = Next("click-target") + ".xml";
         await WriteNewAsync(sourceFile, xml, token).ConfigureAwait(false);
         await RecordAsync("input-intent", new
         {
             Selector = selector, Method = "macos: click", target.Bounds, target.X, target.Y,
+            SliderTrack = track, RequestedFraction = fraction,
             SourceFile = Path.GetFileName(sourceFile), SourceSha256 = Convert.ToHexStringLower(SHA256.HashData(xml)),
             Utc = DateTimeOffset.UtcNow
         }, token).ConfigureAwait(false);
@@ -183,6 +198,76 @@ public sealed class MacTestSession : IAsyncDisposable
             CleanupFailures = cleanupErrors.Select(e => e.GetType().Name).ToArray() }, CancellationToken.None).ConfigureAwait(false);
         if (failure != null) cleanupErrors.Insert(0, failure);
         if (cleanupErrors.Count > 0) throw new AggregateException("Mac UI control test or restoration failed; inspect retained evidence.", cleanupErrors);
+    }
+
+    /// <summary>
+    /// Measures a requested normalized level through independent feedback and restores the
+    /// complete fixture-defined initial state. The callbacks must verify corresponding UI
+    /// feedback and the fixture must capture any remembered level and power state before input.
+    /// </summary>
+    public async Task VerifyLevelControlAsync<TState>(double targetLevel, double tolerance,
+        Func<CancellationToken, Task<TState>> readIndependentState,
+        Func<TState, double> getLevel,
+        Func<double, CancellationToken, Task> setLevelAndVerifyUi,
+        Func<TState, CancellationToken, Task> restoreStateAndVerifyUi,
+        Func<CancellationToken, Task> restoreHome,
+        CancellationToken token = default)
+    {
+        if (!double.IsFinite(targetLevel) || targetLevel is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(targetLevel));
+        if (!double.IsFinite(tolerance) || tolerance is < 0 or >= 1)
+            throw new ArgumentOutOfRangeException(nameof(tolerance));
+        ArgumentNullException.ThrowIfNull(readIndependentState);
+        ArgumentNullException.ThrowIfNull(getLevel);
+        ArgumentNullException.ThrowIfNull(setLevelAndVerifyUi);
+        ArgumentNullException.ThrowIfNull(restoreStateAndVerifyUi);
+        ArgumentNullException.ThrowIfNull(restoreHome);
+
+        TState initial = await readIndependentState(token).ConfigureAwait(false);
+        double initialLevel = ReadLevel(initial);
+        if (Math.Abs(initialLevel - targetLevel) <= tolerance)
+            throw new ArgumentException("Choose a target level distinct from the initial level within the specified tolerance.", nameof(targetLevel));
+        await RecordAsync("initial-level", new { Level = initialLevel, Target = targetLevel, Tolerance = tolerance }, token).ConfigureAwait(false);
+        Exception? failure = null;
+        var cleanupErrors = new List<Exception>();
+        try
+        {
+            await setLevelAndVerifyUi(targetLevel, token).ConfigureAwait(false);
+            double actual = ReadLevel(await readIndependentState(token).ConfigureAwait(false));
+            await RecordAsync("observed-level", new { Level = actual }, token).ConfigureAwait(false);
+            if (Math.Abs(actual - targetLevel) > tolerance)
+                throw new InvalidOperationException("Independent device level disagrees with the requested level.");
+            await CaptureAsync("level-changed", token).ConfigureAwait(false);
+        }
+        catch (Exception error) { failure = error; }
+
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try
+        {
+            await restoreStateAndVerifyUi(initial, cleanup.Token).ConfigureAwait(false);
+            TState restored = await readIndependentState(cleanup.Token).ConfigureAwait(false);
+            if (!EqualityComparer<TState>.Default.Equals(initial, restored))
+                throw new InvalidOperationException("Complete independent device restoration was not confirmed.");
+            await CaptureAsync("level-restored", cleanup.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) { cleanupErrors.Add(error); }
+        using var homeCleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await restoreHome(homeCleanup.Token).ConfigureAwait(false); }
+        catch (Exception error) { cleanupErrors.Add(error); }
+        await RecordAsync("level-control-result", new { Passed = failure == null && cleanupErrors.Count == 0,
+            Restored = cleanupErrors.Count == 0, Failure = failure?.GetType().Name,
+            CleanupFailures = cleanupErrors.Select(e => e.GetType().Name).ToArray() }, CancellationToken.None).ConfigureAwait(false);
+        if (failure != null) cleanupErrors.Insert(0, failure);
+        if (cleanupErrors.Count != 0)
+            throw new AggregateException("Mac UI level test or restoration failed; inspect retained evidence.", cleanupErrors);
+
+        double ReadLevel(TState state)
+        {
+            var level = getLevel(state);
+            if (!double.IsFinite(level) || level is < 0 or > 1)
+                throw new InvalidOperationException("The independent device did not report a normalized level.");
+            return level;
+        }
     }
 
     private string Next(string label)

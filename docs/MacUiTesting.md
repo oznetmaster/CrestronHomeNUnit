@@ -189,6 +189,69 @@ command stops the operation without falling back to an element-ID click. The
 navigation and control fixtures still verify the resulting UI and, for device
 controls, independent state before claiming success.
 
+### Calibrated slider tracks and level controls
+
+Use `MacSliderTrack` for an observed slider that accepts a click along its track.
+The track defines the exact selector, increasing direction, and the minimum and
+maximum track positions as fractions of the accessible control's extent.
+Calibrate those positions from the observed app geometry. Both positions must
+be strictly inside the element, so a level of zero or one never clicks its
+outer boundary. A particular UI may not accept endpoint clicks; only validate
+endpoints where their behavior is established.
+
+Repeated anonymous sliders can be scoped to an exact reviewed row. The row
+must be identified by its literal ancestor selector and exactly one literal
+descendant marker, and the scoped selector must match exactly one actionable
+control. For example, with identifiers from the tested app's own hierarchy:
+
+```csharp
+var selector = new MacSelector("XCUIElementTypeSlider", "", "")
+{
+    Scope = new MacSelectorScope(
+        new MacSelector("XCUIElementTypeOther", "observedRow"),
+        new MacSelector("XCUIElementTypeStaticText", "observedName", "Bench light"))
+};
+var track = new MacSliderTrack(selector, MacSliderDirection.LeftToRight, 0.05, 0.95);
+await session.SetSliderPositionAsync(track, 0.5, token);
+```
+
+The identifiers and calibration above are illustrative. Inspect the actual
+target's UI before defining them. The click method uses the same fresh bounds,
+foreground, ownership and evidence checks as a button click. It records the
+requested normalized fraction and calibration, sends a single coordinate
+click, and does not replay it. The caller must verify the resulting level.
+
+Use `VerifyLevelControlAsync<TState>` for a controlled change and restoration.
+The fixture supplies an immutable state record with value equality that includes
+all state the test changes, such as current and remembered brightness, on/off,
+and any changed colour. ReadLevel returns a finite normalized value from zero
+to one. The tolerance applies to the requested change, while restoration
+requires equality of the complete initial and final independent states.
+
+```csharp
+await session.VerifyLevelControlAsync(
+    targetLevel: 0.5,
+    tolerance: 0.01,
+    readIndependentState: ReadLightStateAsync,
+    getLevel: state => state.Level,
+    setLevelAndVerifyUi: async (level, token) =>
+    {
+        await session.SetSliderPositionAsync(track, level, token);
+        await VerifyDisplayedLevelAsync(level, token);
+    },
+    restoreStateAndVerifyUi: RestoreLightStateAsync,
+    restoreHome: navigation.HomeAsync,
+    token: TestContext.CurrentContext.CancellationToken);
+```
+
+The fixture must establish initial UI/device agreement and capture the real
+remembered brightness before the operation; some lights expose it only when on.
+Restore with an independently verified explicit setting operation when a
+slider cannot reach the original value exactly. Verify power and remembered
+brightness as applicable. Do not infer success from a returned click or a
+displayed percentage alone. The helper gives restoration and Home cleanup
+independent cancellation budgets and preserves any failure.
+
 ## Results and phase boundaries
 
 Normal NUnit/TRX results and attachments are the test result. Private evidence

@@ -10,19 +10,49 @@ namespace CrestronHomeNUnit.Mac;
 /// Labels are escaped as XPath literals, never executable XPath.</summary>
 public sealed record MacSelector(string ElementType, string Identifier, string? Label = null)
 {
+    /// <summary>Restricts selection to a reviewed ancestor containing exactly one identifying descendant.</summary>
+    public MacSelectorScope? Scope { get; init; }
+
     public string XPath
+    {
+        get
+        {
+            const string window = "//XCUIElementTypeWindow[@identifier='SceneWindow']";
+            if (Scope == null) return window + "//" + Segment;
+            return window + "//" + Scope.PathSegment + "//" + Segment;
+        }
+    }
+
+    internal string Segment
     {
         get
         {
             if (!ElementType.StartsWith("XCUIElementType", StringComparison.Ordinal) || !ElementType.All(char.IsAsciiLetter))
                 throw new ArgumentException("Use an XCTest element type.");
             if (Identifier == null || (Identifier.Length == 0 && Label == null)) throw new ArgumentException("An accessibility identifier or explicit literal label is required.");
-            return $"//XCUIElementTypeWindow[@identifier='SceneWindow']//{ElementType}[@identifier={Literal(Identifier)}" +
+            return $"{ElementType}[@identifier={Literal(Identifier)}" +
                 (Label == null ? "]" : $" and @label={Literal(Label)}]");
         }
     }
+
     private static string Literal(string value) => !value.Contains('\'') ? $"'{value}'" : !value.Contains('"') ? $"\"{value}\"" :
         "concat(" + string.Join(",\"'\",", value.Split('\'').Select(part => $"'{part}'")) + ")";
+}
+
+/// <summary>A literal ancestor and a distinguishing descendant within it, for repeated UI rows.</summary>
+public sealed record MacSelectorScope(MacSelector Ancestor, MacSelector Marker)
+{
+    internal string PathSegment
+    {
+        get
+        {
+            ArgumentNullException.ThrowIfNull(Ancestor);
+            ArgumentNullException.ThrowIfNull(Marker);
+            if (Ancestor.Scope != null || Marker.Scope != null)
+                throw new ArgumentException("Nested selector scopes are not supported.");
+            return Ancestor.Segment + "[count(.//" + Marker.Segment + ")=1]";
+        }
+    }
 }
 
 public sealed record MacElement(string Identifier, string Label, string Value, bool Selected);
@@ -56,16 +86,21 @@ public sealed class MacHierarchy
             (string?)e.Attribute("value") ?? "", (string?)e.Attribute("selected") == "true");
     }
 
-    internal MacClickTarget RequireClickTarget(MacSelector selector)
+    internal MacClickTarget RequireClickTarget(MacSelector selector) =>
+        RequireClickTarget(selector, bounds => (bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
+
+    internal MacClickTarget RequireSliderTarget(MacSliderTrack track, double fraction) =>
+        RequireClickTarget(track.Selector, bounds => track.Point(bounds, fraction));
+
+    private MacClickTarget RequireClickTarget(MacSelector selector, Func<MacBounds, (double X, double Y)> point)
     {
         var element = RequireElement(selector);
         var bounds = ReadBounds(element);
         var window = element.Ancestors("XCUIElementTypeWindow").Single(e => (string?)e.Attribute("identifier") == "SceneWindow");
         var windowBounds = ReadBounds(window);
-        double x = bounds.X + bounds.Width / 2;
-        double y = bounds.Y + bounds.Height / 2;
+        var (x, y) = point(bounds);
         if (!bounds.Contains(x, y) || !windowBounds.Contains(x, y))
-            throw new InvalidOperationException("Mac UI control center is outside its visible SceneWindow.");
+            throw new InvalidOperationException("Mac UI input point is outside its visible SceneWindow.");
         return new MacClickTarget(bounds, x, y);
     }
 
@@ -76,6 +111,9 @@ public sealed class MacHierarchy
     }
     private XElement RequireElement(MacSelector selector)
     {
+        if (selector.Scope != null &&
+            document.XPathSelectElements("//XCUIElementTypeWindow[@identifier='SceneWindow']//" + selector.Scope.PathSegment).Count() != 1)
+            throw new InvalidOperationException("Expected one unambiguous Mac UI ancestor.");
         var matches = document.XPathSelectElements(selector.XPath).ToArray();
         if (matches.Length != 1) throw new InvalidOperationException("Expected one unambiguous Mac UI control.");
         var e = matches[0];
