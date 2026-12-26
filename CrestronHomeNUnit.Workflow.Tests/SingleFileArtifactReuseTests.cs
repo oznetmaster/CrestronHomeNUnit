@@ -23,8 +23,9 @@ public sealed class SingleFileArtifactReuseTests
 			var log = Path.Combine (root, "publish.log");
 			using var timeout = new CancellationTokenSource (TimeSpan.FromMinutes (3));
 			var project = Path.Combine (directory!.FullName, "tools", "ArtifactReuseProbe", "ArtifactReuseProbe.csproj");
+			// Resolve the dotnet SDK from the repository global.json, even when newer SDKs are installed.
 			var exit = await WorkflowEvidence.ProcessAsync ("dotnet", ["publish", project, "-c", "Release", "-r", RuntimeInformation.RuntimeIdentifier,
-				"--disable-build-servers", "-p:UseSharedCompilation=false", "--self-contained", "false", "-p:PublishSingleFile=true", "-o", publish, "--verbosity", "quiet"], root, log, timeout.Token);
+				"--disable-build-servers", "-p:UseSharedCompilation=false", "--self-contained", "false", "-p:PublishSingleFile=true", "-o", publish, "--verbosity", "quiet"], directory.FullName, log, timeout.Token);
 			Assert.That (exit, Is.Zero, await File.ReadAllTextAsync (log, timeout.Token));
 			var executable = Path.Combine (publish, OperatingSystem.IsWindows () ? "ArtifactReuseProbe.exe" : "ArtifactReuseProbe");
 			var runLog = Path.Combine (root, "run.log");
