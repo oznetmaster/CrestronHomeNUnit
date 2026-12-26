@@ -10,8 +10,8 @@ public sealed class MacTests
     private string root = null!;
     private static readonly MacSelector Control = new("XCUIElementTypeButton", "power", "Demo");
     private static readonly MacTestIdentity Identity = new("192.0.2.1", "demo-driver", new string('a', 64), "4.12.11", "27.0");
-    internal const string Button = "<XCUIElementTypeButton identifier='power' label='Demo' enabled='true' width='20' height='20' selected='false'/>";
-    internal static string Window(string body) => "<AppiumAUT><XCUIElementTypeWindow identifier='SceneWindow'>" + body + "</XCUIElementTypeWindow></AppiumAUT>";
+    internal const string Button = "<XCUIElementTypeButton identifier='power' label='Demo' enabled='true' x='10' y='20' width='20' height='20' selected='false'/>";
+    internal static string Window(string body) => "<AppiumAUT><XCUIElementTypeWindow identifier='SceneWindow' x='0' y='0' width='1024' height='768'>" + body + "</XCUIElementTypeWindow></AppiumAUT>";
     [SetUp] public void Setup() => root = Path.Combine(TestContext.CurrentContext.WorkDirectory, "mac-offline-" + Guid.NewGuid().ToString("N"));
     [TearDown] public void Cleanup() { if (Directory.Exists(root)) Directory.Delete(root, true); }
 
@@ -89,17 +89,78 @@ public sealed class MacTests
         transport.BeforeClick = () => Assert.That(Directory.GetFiles(root, "*-input-intent.json"), Has.Length.EqualTo(1));
         await session.ClickAsync(Control);
         Assert.That(transport.Clicks, Is.EqualTo(1));
+        Assert.That(transport.ClickPayloads.Single(), Is.EqualTo("{\"script\":\"macos: click\",\"args\":[{\"x\":20,\"y\":30}]}"));
+        Assert.That(transport.Requests.Any(p => p.EndsWith("/elements") || p.EndsWith("/click")), Is.False);
         Assert.That(Directory.GetFiles(root, "*.png"), Has.Length.EqualTo(1));
         using var inventory = JsonDocument.Parse(File.ReadAllText(Directory.GetFiles(root, "*-before-click.json").Single()));
-        var xml = File.ReadAllBytes(Directory.GetFiles(root, "*.xml").Single());
+        var xml = File.ReadAllBytes(Directory.GetFiles(root, "*-before-click.xml").Single());
         Assert.That(inventory.RootElement.GetProperty("XmlSha256").GetString(), Is.EqualTo(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(xml))));
+        using var intent = JsonDocument.Parse(File.ReadAllText(Directory.GetFiles(root, "*-input-intent.json").Single()));
+        var source = File.ReadAllBytes(Path.Combine(root, intent.RootElement.GetProperty("SourceFile").GetString()!));
+        Assert.That(intent.RootElement.GetProperty("SourceSha256").GetString(), Is.EqualTo(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(source))));
+        Assert.That(intent.RootElement.GetProperty("X").GetDouble(), Is.EqualTo(20));
+        Assert.That(intent.RootElement.GetProperty("Y").GetDouble(), Is.EqualTo(30));
+        Assert.That(Directory.GetFiles(root, "*-input-returned.json"), Has.Length.EqualTo(1));
     }
-    [Test] public async Task AmbiguousRemoteElementPreventsInput()
+    [Test] public async Task CoordinatesComeFromFreshSourceAfterScreenshot()
     {
-        var transport = new Fake { ElementCount = 2 };
+        int reads = 0;
+        string freshButton = Button.Replace("x='10'", "x='80.5'").Replace("y='20'", "y='100.25'").Replace("width='20'", "width='41'").Replace("height='20'", "height='25'");
+        var transport = new Fake { Source = () => Window(++reads == 1 ? Button : freshButton) };
+        await using var session = await Open(transport);
+        await session.ClickAsync(Control);
+        Assert.That(transport.ClickPayloads.Single(), Is.EqualTo("{\"script\":\"macos: click\",\"args\":[{\"x\":101,\"y\":112.75}]}"));
+        Assert.That(File.ReadAllText(Directory.GetFiles(root, "*-click-target.xml").Single()), Does.Contain(freshButton));
+        Assert.That(reads, Is.EqualTo(2));
+    }
+    [Test] public async Task AmbiguousFreshHierarchyPreventsInput()
+    {
+        int reads = 0;
+        var transport = new Fake { Source = () => Window(++reads == 1 ? Button : Button + Button) };
         await using var session = await Open(transport);
         await Assert.ThrowsAsync<InvalidOperationException>(() => session.ClickAsync(Control));
         Assert.That(transport.Clicks, Is.Zero);
+    }
+    [TestCase("x='10'", "")]
+    [TestCase("x='10'", "x='NaN'")]
+    [TestCase("y='20'", "y='Infinity'")]
+    [TestCase("width='20'", "width='-1'")]
+    [TestCase("height='20'", "height='0'")]
+    [TestCase("enabled='true'", "enabled='false'")]
+    [TestCase("enabled='true'", "enabled='true' visible='false'")]
+    [TestCase("x='10'", "x='1024'")]
+    [TestCase("y='20'", "y='-20'")]
+    [TestCase("x='10' y='20' width='20'", "x='1.7976931348623157e308' y='20' width='1.7976931348623157e308'")]
+    public async Task UnsafeFreshTargetPreventsInput(string before, string after)
+    {
+        string bad = Window(Button.Replace(before, after));
+        int reads = 0;
+        var transport = new Fake { Source = () => ++reads == 1 ? Window(Button) : bad };
+        await using var session = await Open(transport);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ClickAsync(Control));
+        Assert.That(transport.Clicks, Is.Zero);
+    }
+    [Test] public async Task InvalidWindowBoundsPreventInput()
+    {
+        var transport = new Fake { Source = () => Window(Button).Replace("width='1024'", "width='NaN'") };
+        await using var session = await Open(transport);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ClickAsync(Control));
+        Assert.That(transport.Clicks, Is.Zero);
+    }
+    [TestCase(0)][TestCase(3)]
+    public async Task NonForegroundAppPreventsCoordinateInput(int state)
+    {
+        var transport = new Fake { AppState = state };
+        await using var session = await Open(transport);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ClickAsync(Control));
+        Assert.That(transport.Clicks, Is.Zero);
+    }
+    [Test] public async Task NegativeGlobalCoordinatesOnSecondaryDisplayArePreserved()
+    {
+        var transport = new Fake { Source = () => Window(Button.Replace("x='10'", "x='-100'")).Replace("x='0'", "x='-1024'") };
+        await using var session = await Open(transport);
+        await session.ClickAsync(Control);
+        Assert.That(transport.ClickPayloads.Single(), Is.EqualTo("{\"script\":\"macos: click\",\"args\":[{\"x\":-90,\"y\":30}]}"));
     }
     [Test] public async Task FailedInputIsNeverReplayed()
     {
@@ -108,6 +169,7 @@ public sealed class MacTests
         await Assert.ThrowsAsync<IOException>(() => session.ClickAsync(Control));
         Assert.That(transport.Clicks, Is.EqualTo(1));
         Assert.That(Directory.GetFiles(root, "*-input-returned.json"), Is.Empty);
+        Assert.That(transport.Requests.Any(p => p.EndsWith("/click")), Is.False);
     }
     [Test] public async Task ChangedControlAfterScreenshotPreventsInput()
     {
@@ -123,6 +185,15 @@ public sealed class MacTests
         await using var session = await MacTestSession.OpenAsync(transport, root, Identity,
             _ => owned ? Task.CompletedTask : Task.FromException(new IOException("ownership lost")));
         owned = false;
+        await Assert.ThrowsAsync<IOException>(() => session.ClickAsync(Control));
+        Assert.That(transport.Clicks, Is.Zero);
+    }
+    [Test] public async Task OwnershipIsRecheckedAfterCoordinateIntentBeforeInput()
+    {
+        var transport = new Fake();
+        await using var session = await MacTestSession.OpenAsync(transport, root, Identity, _ =>
+            Directory.Exists(root) && Directory.GetFiles(root, "*-input-intent.json").Length != 0
+                ? Task.FromException(new IOException("ownership lost")) : Task.CompletedTask);
         await Assert.ThrowsAsync<IOException>(() => session.ClickAsync(Control));
         Assert.That(transport.Clicks, Is.Zero);
     }
@@ -200,7 +271,7 @@ public sealed class MacTests
     public async Task RoomsTabCanRestorePreviousDetailPage(bool requestedRoom, int clicks)
     {
         static string Node(string type, string id, string label = "", bool selected = false) =>
-            $"<{type} identifier='{id}' label='{label}' selected='{selected.ToString().ToLowerInvariant()}' enabled='true' width='20' height='20'/>";
+            $"<{type} identifier='{id}' label='{label}' selected='{selected.ToString().ToLowerInvariant()}' enabled='true' x='10' y='20' width='20' height='20'/>";
         var fake = new Fake();
         fake.Source = () => Window(fake.Clicks switch
         {
@@ -215,7 +286,10 @@ public sealed class MacTests
 
     internal sealed class Fake : IMacTransport
     {
-        public int Clicks, Deletes, ElementCount = 1;
+        public int Clicks, Deletes;
+        public int AppState = 4;
+        public List<string> Requests { get; } = [];
+        public List<string> ClickPayloads { get; } = [];
         public bool FailClick, FailActivate, FailDelete, ChangeAfterScreenshot, InvalidScreenshot;
         public Action? BeforeClick;
         public Func<string>? Source;
@@ -223,14 +297,23 @@ public sealed class MacTests
         public Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(path);
             object? value = null;
             if (path == "session") value = new { sessionId = "test-session" };
             else if (method == HttpMethod.Delete) { Deletes++; if (FailDelete) throw new IOException("delete"); }
-            else if (path.EndsWith("execute/sync") && FailActivate) throw new IOException("activate");
+            else if (path.EndsWith("execute/sync"))
+            {
+                var payload = JsonSerializer.SerializeToElement(body);
+                if (payload.GetProperty("script").GetString() == "macos: click")
+                {
+                    BeforeClick?.Invoke(); Clicks++; ClickPayloads.Add(payload.GetRawText());
+                    if (FailClick) throw new IOException("click");
+                }
+                else if (payload.GetProperty("script").GetString() == "macos: queryAppState") value = AppState;
+                else if (FailActivate) throw new IOException("activate");
+            }
             else if (path.EndsWith("/source")) value = Source?.Invoke() ?? Window(screenshot && ChangeAfterScreenshot ? "" : Button);
             else if (path.EndsWith("/screenshot")) { screenshot = true; value = Convert.ToBase64String(InvalidScreenshot ? new byte[] {0} : new byte[] {137,80,78,71,13,10,26,10,0}); }
-            else if (path.EndsWith("/elements")) value = Enumerable.Range(0, ElementCount).Select(i => new Dictionary<string,string> { ["element-6066-11e4-a52e-4f735466cecf"] = i.ToString() }).ToArray();
-            else if (path.EndsWith("/click")) { BeforeClick?.Invoke(); Clicks++; if (FailClick) throw new IOException("click"); }
             return Task.FromResult(JsonSerializer.SerializeToElement(value));
         }
     }
@@ -243,7 +326,7 @@ public sealed class MacTests
     {
         var handler = new Handler(status, "{\"value\":{\"message\":\"secret\"}}");
         using var transport = new MacHttpTransport(new Uri("http://127.0.0.1:4727"), handler);
-        var error = await Assert.ThrowsAsync<IOException>(() => transport.SendAsync(HttpMethod.Post, "session/x/element/e/click", new {}, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<IOException>(() => transport.SendAsync(HttpMethod.Post, "session/x/execute/sync", new { script = "macos: click", args = new[] { new { x = 20, y = 30 } } }, CancellationToken.None));
         Assert.That(handler.Calls, Is.EqualTo(1));
         Assert.That(error!.Message, Does.Not.Contain("secret"));
     }
