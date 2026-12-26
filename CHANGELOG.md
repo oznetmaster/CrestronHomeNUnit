@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.0](https://github.com/oznetmaster/CrestronHomeNUnit/releases/tag/v3.1.0) - 2026-12-26
+
+The Mac UI testing library adds calibrated slider position control for any driver fixture with a reviewed slider layout. A fixture can specify the increasing direction and inner track endpoints, and scope an anonymous control to an exact named accessibility row. Slider clicks share the existing ownership, foreground, fresh hierarchy and single-input evidence checks.
+
+The new level-control helper verifies a requested normalized level using independent feedback and restores the complete initial fixture-defined state. The fixture supplies the appropriate tolerance for the requested change, its own state decoder and an explicit restoration callback. Full value equality is required for restoration.
+
+The Mac UI testing guide describes calibration, scoped selectors, independent readback and restoration. Existing binary controls and navigation remain compatible.
+
 ## [3.0.1](https://github.com/oznetmaster/CrestronHomeNUnit/releases/tag/v3.0.1) - 2026-12-26
 
 Mac UI navigation now uses the Appium Mac2 `macos: click` command with the center of a uniquely matched visible control. This avoids the XCTest display-resolution failure observed when clicking by element ID on macOS 27.3.1. The helper checks foreground state and control bounds, retains the exact hierarchy and input intent, and never replays an uncertain click. Existing Mac fixture APIs and the processor test protocol remain compatible.
