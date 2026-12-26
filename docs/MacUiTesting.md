@@ -202,7 +202,9 @@ endpoints where their behavior is established.
 Repeated anonymous sliders can be scoped to an exact reviewed row. The row
 must be identified by its literal ancestor selector and exactly one literal
 descendant marker, and the scoped selector must match exactly one actionable
-control. For example, with identifiers from the tested app's own hierarchy:
+control. If multiple anonymous containers surround the marker, specify its actual
+ancestor-relative depth as the third scope argument. For example, with identifiers
+from the tested app's own hierarchy:
 
 ```csharp
 var selector = new MacSelector("XCUIElementTypeSlider", "", "")

@@ -39,8 +39,9 @@ public sealed record MacSelector(string ElementType, string Identifier, string? 
         "concat(" + string.Join(",\"'\",", value.Split('\'').Select(part => $"'{part}'")) + ")";
 }
 
-/// <summary>A literal ancestor and a distinguishing descendant within it, for repeated UI rows.</summary>
-public sealed record MacSelectorScope(MacSelector Ancestor, MacSelector Marker)
+/// <summary>A literal ancestor and a distinguishing descendant within it, for repeated UI rows.
+/// Specify the observed marker depth when repeated anonymous ancestor containers would otherwise match.</summary>
+public sealed record MacSelectorScope(MacSelector Ancestor, MacSelector Marker, int? MarkerDepth = null)
 {
     internal string PathSegment
     {
@@ -50,7 +51,12 @@ public sealed record MacSelectorScope(MacSelector Ancestor, MacSelector Marker)
             ArgumentNullException.ThrowIfNull(Marker);
             if (Ancestor.Scope != null || Marker.Scope != null)
                 throw new ArgumentException("Nested selector scopes are not supported.");
-            return Ancestor.Segment + "[count(.//" + Marker.Segment + ")=1]";
+            if (MarkerDepth is < 1 or > 16)
+                throw new ArgumentOutOfRangeException(nameof(MarkerDepth));
+            string path = MarkerDepth is int depth
+                ? "./" + string.Concat(Enumerable.Repeat("*/", depth - 1))
+                : ".//";
+            return Ancestor.Segment + "[count(" + path + Marker.Segment + ")=1]";
         }
     }
 }

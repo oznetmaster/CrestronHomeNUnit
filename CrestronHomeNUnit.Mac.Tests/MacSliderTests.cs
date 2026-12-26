@@ -40,6 +40,22 @@ public sealed class MacSliderTests
         Assert.That(fake.Clicks, Is.EqualTo(1));
     }
 
+    [Test] public async Task MarkerDepthDistinguishesNestedAnonymousAncestors()
+    {
+        const string other = "XCUIElementTypeOther";
+        var anonymous = new MacSelector(other, "", "");
+        var nested = "<XCUIElementTypeOther identifier='' label=''><XCUIElementTypeOther identifier='' label=''>" +
+            "<XCUIElementTypeOther identifier='header'><XCUIElementTypeStaticText identifier='title' label='Demo'/></XCUIElementTypeOther>" +
+            "<XCUIElementTypeSlider identifier='' label='' enabled='true' x='20' y='40' width='200' height='50'/>" +
+            "</XCUIElementTypeOther></XCUIElementTypeOther>";
+        var fake = new MacTests.Fake { Source = () => Fixture(nested) };
+        await using var session = await Open(fake);
+        var broad = Slider with { Scope = new(anonymous, Marker) };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.SetSliderPositionAsync(Track with { Selector = broad }, .5));
+        await session.SetSliderPositionAsync(Track with { Selector = broad with { Scope = new(anonymous, Marker, 2) } }, .5);
+        Assert.That(fake.Clicks, Is.EqualTo(1));
+    }
+
     [Test] public async Task CoordinatesUseFreshHierarchy()
     {
         int reads = 0;
