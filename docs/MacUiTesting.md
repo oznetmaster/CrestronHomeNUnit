@@ -94,6 +94,13 @@ screenshots, processor data or ownership files. Metadata must match independentl
 verified versions and driver/candidate identity; writing it into JSON does not
 verify the running driver.
 
+For infrastructure-only room navigation with no driver under test, explicitly
+describe that scope in `DriverIdentity` (for example, `Infrastructure-only Mac UI
+navigation; no installed driver package under test`) and use the SHA-256 of the
+actual loaded `CrestronHomeNUnit.Mac.dll` as `CandidateSha256`. Record the tested
+source commit alongside the result. Driver acceptance tests continue to use the
+verified installed driver identity and the actual driver candidate package hash.
+
 The job owner sets `CRESTRON_MAC_PROFILE`. Select the explicit test by its full
 name; a category filter alone should not be relied on to select explicit tests:
 
@@ -120,7 +127,7 @@ Keep device expectations in the driver's own NUnit project. Before any control:
    A matching room or device label alone is insufficient.
 2. Capture the initial device state through an independent driver/device API and
    ensure the app agrees. Bind controls to the exact intended device. Review
-   literal selectors against retained source; never infer coordinates.
+   literal selectors against retained source; never guess screen coordinates.
 3. Run one change, check both UI feedback and independent device state, restore
    the initial state and verify it through both paths. Restore Home afterward.
 
@@ -161,11 +168,33 @@ set an explicit target, not blindly toggle. Both the original failure and cleanu
 failure remain failures. If restoration cannot be established, retain ownership
 for operator reconciliation and do not start another test on that device.
 
+### Mac2 coordinate clicks
+
+On macOS 27.3.1 with Appium 3.8.0 and Mac2 4.3.5, the standard element-ID click
+was observed aborting WebDriverAgentMac in XCTest display resolution. The shared
+click helper uses the coordinate form of [`macos: click`](https://appium.github.io/appium-mac2-driver/v4/reference/execute-methods/#macos-click)
+proactively. It captures pre-input evidence, confirms Crestron Home is running in
+the foreground, reads fresh XML again after screenshot latency, and requires
+exactly one enabled, visible, positive-size control with finite
+coordinates, and checks that its center is within the unique SceneWindow bounds.
+The command receives that center in global screen points (including negative
+coordinates on secondary displays), without an element ID. Keep Crestron Home
+in the foreground and its window uncovered throughout the exclusively owned job;
+the screen point is delivered to the window on top at that point.
+
+The helper records the exact fresh XML, its SHA-256, the selector, rectangle and
+center in the evidence and input intent before dispatch. Ownership is checked
+again for the command. A single coordinate click is sent; an ambiguous or failed
+command stops the operation without falling back to an element-ID click. The
+navigation and control fixtures still verify the resulting UI and, for device
+controls, independent state before claiming success.
+
 ## Results and phase boundaries
 
 Normal NUnit/TRX results and attachments are the test result. Private evidence
 includes initial state, fresh pre-input XML/PNG, intent before each click,
-command-return records, changed/restored captures, and session-close records.
+coordinate-source XML, command-return records, changed/restored captures, and
+session-close records.
 Capture inventories contain SHA-256 digests and UTC observation times. These are
 integrity checks, not signatures or proof that a driver is correct. Screenshot
 time and hierarchy-observation time are distinct.

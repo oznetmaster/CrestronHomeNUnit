@@ -5,7 +5,9 @@ using System.Text.Json;
 
 namespace CrestronHomeNUnit.Mac;
 
-/// <summary>Identity supplied by the fixture after independently checking the processor and driver.
+/// <summary>Identity supplied by the fixture after independently checking the processor and selected candidate.
+/// Driver acceptance tests identify the installed driver and its candidate archive. Infrastructure-only
+/// navigation identifies that scope explicitly and hashes the actual Mac library under test.
 /// Metadata is attribution, not proof of an active app connection.</summary>
 public sealed record MacTestIdentity(string ProcessorAddress, string DriverIdentity, string CandidateSha256,
     string AppVersion, string MacOsVersion);
@@ -22,7 +24,7 @@ public sealed class MacTestSession : IAsyncDisposable
     private bool disposed;
     public string EvidenceDirectory => root;
     public const string BundleId = "com.crestron.home";
-    private const string ElementKey = "element-6066-11e4-a52e-4f735466cecf";
+    private const int RunningForegroundAppState = 4; // XCUIApplication.State.runningForeground.
 
     private MacTestSession(IMacTransport transport, string root, Func<CancellationToken, Task> verifyOwnership)
     { this.transport = transport; this.root = root; this.verifyOwnership = verifyOwnership; }
@@ -102,18 +104,32 @@ public sealed class MacTestSession : IAsyncDisposable
         return hierarchy;
     }
 
-    /// <summary>Retains fresh evidence and intent, requires a unique visible control, then sends exactly one click.
+    /// <summary>Retains fresh evidence and intent, requires a unique visible control with valid bounds,
+    /// then sends exactly one global-coordinate click to its center.
     /// An ambiguous/failed click is not replayed. Use only for explicitly reviewed navigation or device controls.</summary>
     public async Task ClickAsync(MacSelector selector, CancellationToken token = default)
     {
-        (await CaptureAsync("before-click", token).ConfigureAwait(false)).Require(selector);
-        // Re-read after screenshot latency, before resolving the remote element.
-        (await ReadAsync(token).ConfigureAwait(false)).Require(selector);
-        var elements = await CommandAsync(HttpMethod.Post, "elements", new { @using = "xpath", value = selector.XPath }, token).ConfigureAwait(false);
-        if (elements.GetArrayLength() != 1) throw new InvalidOperationException("Mac2 did not resolve exactly one control.");
-        var id = elements[0].GetProperty(ElementKey).GetString() ?? throw new InvalidDataException("Missing element identity.");
-        await RecordAsync("input-intent", new { Selector = selector, Utc = DateTimeOffset.UtcNow }, token).ConfigureAwait(false);
-        await CommandAsync(HttpMethod.Post, "element/" + Uri.EscapeDataString(id) + "/click", new { }, token).ConfigureAwait(false);
+        (await CaptureAsync("before-click", token).ConfigureAwait(false)).RequireClickTarget(selector);
+        // Global coordinates must not be dispatched to an app which has lost the foreground.
+        var appState = await CommandAsync(HttpMethod.Post, "execute/sync",
+            new { script = "macos: queryAppState", args = new[] { new { bundleId = BundleId } } }, token).ConfigureAwait(false);
+        if (appState.ValueKind != JsonValueKind.Number || !appState.TryGetInt32(out int state) || state != RunningForegroundAppState)
+            throw new InvalidOperationException("Crestron Home is not running in the foreground; do not dispatch a global-coordinate click.");
+        // Re-read after screenshot latency. Click coordinates are global screen points from this exact hierarchy.
+        var hierarchy = await ReadAsync(token).ConfigureAwait(false);
+        var target = hierarchy.RequireClickTarget(selector);
+        byte[] xml = Encoding.UTF8.GetBytes(hierarchy.Xml);
+        string sourceFile = Next("click-target") + ".xml";
+        await WriteNewAsync(sourceFile, xml, token).ConfigureAwait(false);
+        await RecordAsync("input-intent", new
+        {
+            Selector = selector, Method = "macos: click", target.Bounds, target.X, target.Y,
+            SourceFile = Path.GetFileName(sourceFile), SourceSha256 = Convert.ToHexStringLower(SHA256.HashData(xml)),
+            Utc = DateTimeOffset.UtcNow
+        }, token).ConfigureAwait(false);
+        // Do not resolve or click an element ID: XCTest's element-based display resolution can abort WDA.
+        await CommandAsync(HttpMethod.Post, "execute/sync",
+            new { script = "macos: click", args = new[] { new { x = target.X, y = target.Y } } }, token).ConfigureAwait(false);
         await RecordAsync("input-returned", new { Utc = DateTimeOffset.UtcNow }, token).ConfigureAwait(false);
     }
 
