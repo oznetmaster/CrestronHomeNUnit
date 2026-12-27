@@ -8,7 +8,7 @@ try {foreach($extension in @('dll','xml')) {if(!$archive.GetEntry("lib/net10.0/C
 $root=Join-Path ([IO.Path]::GetTempPath()) ('mac-package-'+[Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($root)|Out-Null
 $source=Split-Path $PSScriptRoot -Parent
-Copy-Item "$source/CrestronHomeNUnit.Mac.Tests/MacTests.cs" $root
+Copy-Item "$source/CrestronHomeNUnit.Mac.Tests/*.cs" $root
 $feed=[Security.SecurityElement]::Escape([IO.Path]::GetFullPath($PackageDirectory))
 @"
 <configuration><packageSources><clear/><add key="candidate" value="$feed"/><add key="nuget" value="https://api.nuget.org/v3/index.json"/></packageSources><packageSourceMapping><packageSource key="candidate"><package pattern="CrestronHomeNUnit.TestAdapter"/></packageSource><packageSource key="nuget"><package pattern="*"/></packageSource></packageSourceMapping></configuration>
