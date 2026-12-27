@@ -3,7 +3,7 @@
 ## Package version
 
 These APIs are included starting with **TestAdapter 2.4.0**. They are not present
-in 2.3.0. See the [validation record](MacUiValidation.md) for the tested scope.
+in 2.3.0. Calibrated slider and reversible level controls require **TestAdapter 3.1.0** or later. See the [validation record](MacUiValidation.md) for the tested scope.
 
 `CrestronHomeNUnit.Mac` is included in the existing TestAdapter package, alongside
 the Android helpers. It targets .NET 10, uses the W3C WebDriver interface supplied
@@ -110,7 +110,7 @@ dotnet test samples/MacUiTests/MacUiTests.csproj -c Release -p:UseSourceMac=true
 ```
 
 In Visual Studio or VS Code, provide the same environment to the test process and
-explicitly run that test. To consume the release use TestAdapter 2.4.0
+explicitly run that test. To consume the release use TestAdapter 3.1.0 (the sample default)
 through `MacAdapterVersion` and omit `UseSourceMac`.
 
 The room sample inspects a visible room and restores Home. It does not operate a
