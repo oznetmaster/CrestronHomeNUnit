@@ -2,7 +2,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject><ImplicitUsings>enable</ImplicitUsings>
-    <MacAdapterVersion Condition="'$(MacAdapterVersion)' == ''">3.1.0</MacAdapterVersion>
+    <MacAdapterVersion Condition="'$(MacAdapterVersion)' == ''">3.2.0</MacAdapterVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NUnit" Version="5.0.0" />
