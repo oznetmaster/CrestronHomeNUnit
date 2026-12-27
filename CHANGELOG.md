@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.2.0](https://github.com/oznetmaster/CrestronHomeNUnit/releases/tag/v3.2.0) - 2026-12-27
+
+The Mac UI testing library adds a reusable full colour-state restoration helper. Tests can independently verify the complete original state, including remembered brightness, colour mode and power. For reviewed HSV lights requiring exact zero saturation, an opt-in recovery sets physical zero, confirms it, and uses a distinct nonzero Home brightness command if feedback remains stale. Device-specific state readers, setters, calibration and UI checks remain in the fixture. Recovery failures preserve the independent full restoration attempt and evidence.
+
+The Mac UI testing guide documents how to use the helper for HSV lights and complete restoration for other colour models. This additive API is compatible with existing Mac fixtures and the established TestAdapter workflow.
+
 ## [3.1.0](https://github.com/oznetmaster/CrestronHomeNUnit/releases/tag/v3.1.0) - 2026-12-26
 
 The Mac UI testing library adds calibrated slider position control for any driver fixture with a reviewed slider layout. A fixture can specify the increasing direction and inner track endpoints, and scope an anonymous control to an exact named accessibility row. Slider clicks share the existing ownership, foreground, fresh hierarchy and single-input evidence checks.
