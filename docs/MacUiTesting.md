@@ -254,6 +254,68 @@ brightness as applicable. Do not infer success from a returned click or a
 displayed percentage alone. The helper gives restoration and Home cleanup
 independent cancellation budgets and preserves any failure.
 
+### Complete colour restoration and zero-saturation recovery
+
+Colour-capable lights can have independent current and remembered brightness,
+hue/saturation, white temperature, power, and stored Home tuning baselines.
+The fixture defines an immutable complete state with value equality and reads
+it both before input and after restoration. This applies to HSV, RGB and
+white-temperature lights via their own fixture implementations.
+
+`MacTestSession.RestoreColorStateAsync<TState>` runs the fixture's explicit full
+restoration and verifies independent equality. It can be used as the
+`restoreStateAndVerifyUi` callback in `VerifyLevelControlAsync`, or from the
+cleanup of a colour-control test. The caller still restores Home navigation
+and releases its own reservations. The helper gives full device restoration
+a 90-second independent cleanup budget even if an earlier recovery fails.
+
+Some Crestron Home HSV sliders have an observed lowest saturation of 1% even
+at the safe left track endpoint. A light may accept exact 0% directly while
+remaining on in HSV mode, but Home may retain the earlier value when polling
+is disabled. For a driver/device where this was verified and exact zero is
+required in the original state, opt into `MacZeroSaturationRecovery`. It
+requires the tested device and Home to be on in active HSV mode before the
+optional recovery. If both independently already report zero, it skips the
+recovery. Otherwise it sets zero directly on the device if necessary and
+confirms the exact value while preserving hue, brightness and power. If Home
+has not refreshed saturation to zero, the helper issues a single distinct,
+positive brightness command through the fixture's normal Home UI control.
+It then verifies exact zero saturation and matching brightness from independent
+physical and Home feedback. The brightness tolerance applies only to brightness.
+
+```csharp
+var recovery = new MacZeroSaturationRecovery(
+    ReadFeedbackAsync,                  // Physical and native Home fields
+    SetExactPhysicalSaturationZeroAsync, // Device protocol, preserve hue/level/power
+    SetHomeBrightnessAndVerifyUiAsync,   // Normal scoped Home slider
+    RefreshBrightness: 0.5,             // Must differ from current brightness
+    BrightnessTolerance: 0.01,
+    FeedbackTimeout: TimeSpan.FromSeconds(30));
+
+await session.RestoreColorStateAsync(
+    initialState,
+    ReadCompleteIndependentStateAsync,
+    RestoreCompleteStateAndVerifyUiAsync,
+    recovery,
+    token);
+```
+
+Capture the original state before UI interaction. The recovery callback is
+appropriate only when the original colour state requires exact zero and the
+current active HSV state and device binding are independently known. For
+nonzero desired saturation or other colour models, omit the recovery and
+restore the complete original state using the fixture's supported commands.
+If direct zero or feedback refresh fails, the full restore is still attempted
+and the error is retained. No command is automatically retried. The fixture
+owns protocol, identity, calibration, UI verification and original remembered
+state, including native Home active and baseline colour data. The helper
+does not change a device's polling configuration or its dimmer-off semantics.
+
+The verified Tapo L530 sequence used exact physical zero in HSV mode, then
+a distinct nonzero Home brightness setting to publish the zero feedback before
+restoring white temperature, remembered brightness and power. This does not
+assume every device or Home firmware requires the same recovery.
+
 ## Results and phase boundaries
 
 Normal NUnit/TRX results and attachments are the test result. Private evidence

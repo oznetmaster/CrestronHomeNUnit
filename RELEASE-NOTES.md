@@ -1,13 +1,11 @@
-# Crestron Home NUnit v3.1.0
+# Crestron Home NUnit v3.2.0
 
-The Mac UI testing library adds calibrated slider position control for any driver fixture with a reviewed slider layout. A fixture can specify the increasing direction and inner track endpoints, and scope an anonymous control to an exact named accessibility row. Slider clicks share the existing ownership, foreground, fresh hierarchy and single-input evidence checks.
+The Mac UI testing library adds a reusable full colour-state restoration helper. Tests can independently verify the complete original state, including remembered brightness, colour mode and power. For reviewed HSV lights requiring exact zero saturation, an opt-in recovery sets physical zero, confirms it, and uses a distinct nonzero Home brightness command if feedback remains stale. Device-specific state readers, setters, calibration and UI checks remain in the fixture. Recovery failures preserve the independent full restoration attempt and evidence.
 
-The new level-control helper verifies a requested normalized level using independent feedback and restores the complete initial fixture-defined state. The fixture supplies the appropriate tolerance for the requested change, its own state decoder and an explicit restoration callback. Full value equality is required for restoration.
-
-The Mac UI testing guide describes calibration, scoped selectors, independent readback and restoration. Existing binary controls and navigation remain compatible.
+The Mac UI testing guide documents how to use the helper for HSV lights and complete restoration for other colour models. This additive API is compatible with existing Mac fixtures and the established TestAdapter workflow.
 
 ## Updating
 
-Update the CrestronHomeNUnit.TestAdapter package to 3.1.0. Existing fixtures require no configuration migration. See the [Mac UI test guide](https://github.com/oznetmaster/CrestronHomeNUnit/blob/main/docs/MacUiTesting.md).
+Update the CrestronHomeNUnit.TestAdapter package to 3.2.0 to use the new helper. Existing fixtures require no configuration migration. See [Mac UI testing](https://github.com/oznetmaster/CrestronHomeNUnit/blob/main/docs/MacUiTesting.md).
 
 Copyright (c) 2026 Neil Colvin. Licensed under the MIT License. See LICENSE.

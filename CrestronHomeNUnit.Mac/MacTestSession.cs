@@ -270,6 +270,155 @@ public sealed class MacTestSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Restores the complete fixture-defined colour state, including remembered brightness,
+    /// colour mode, colour channels and power. Optionally recovers exact zero HSV saturation
+    /// feedback before the full restore. Always attempts the full restore, even when recovery
+    /// fails or is cancelled. Both operations and exact independent restoration are recorded.
+    /// </summary>
+    /// <param name="initial">Immutable original state with full value equality, captured before device input.</param>
+    /// <param name="readIndependentFullState">Reads and independently verifies all restored device and Home properties.</param>
+    /// <param name="restoreFullStateAndVerifyUi">Explicitly restores the original full state and verifies UI feedback.</param>
+    /// <param name="zeroSaturationRecovery">Optional, only for observed zero-saturation feedback limitations.</param>
+    /// <param name="token">Cancellation for the optional bounded two-minute recovery; full restoration has its own bounded budget.</param>
+    public async Task RestoreColorStateAsync<TState>(TState initial,
+        Func<CancellationToken, Task<TState>> readIndependentFullState,
+        Func<TState, CancellationToken, Task> restoreFullStateAndVerifyUi,
+        MacZeroSaturationRecovery? zeroSaturationRecovery = null,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(readIndependentFullState);
+        ArgumentNullException.ThrowIfNull(restoreFullStateAndVerifyUi);
+        var errors = new List<Exception>();
+        if (zeroSaturationRecovery != null)
+        {
+            try
+            {
+                zeroSaturationRecovery.Validate();
+                using var recoveryDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                recoveryDeadline.CancelAfter(TimeSpan.FromMinutes(2));
+                await RecoverZeroSaturationAsync(zeroSaturationRecovery, recoveryDeadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) { errors.Add(error); }
+        }
+
+        bool restored = false;
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try
+        {
+            await verifyOwnership(cleanup.Token).ConfigureAwait(false);
+            await restoreFullStateAndVerifyUi(initial, cleanup.Token).ConfigureAwait(false);
+            await verifyOwnership(cleanup.Token).ConfigureAwait(false);
+            var actual = await readIndependentFullState(cleanup.Token).ConfigureAwait(false);
+            if (!EqualityComparer<TState>.Default.Equals(initial, actual))
+                throw new InvalidOperationException("Complete independent colour state restoration was not confirmed.");
+            restored = true;
+            await CaptureAsync("color-restored", cleanup.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) { errors.Add(error); }
+        await RecordAsync("color-restore-result", new { Passed = errors.Count == 0, Restored = restored,
+            Errors = errors.Select(e => e.GetType().Name).ToArray() }, CancellationToken.None).ConfigureAwait(false);
+        if (errors.Count != 0)
+            throw new AggregateException("Mac colour recovery or restoration failed; inspect retained evidence.", errors);
+    }
+
+    private async Task RecoverZeroSaturationAsync(MacZeroSaturationRecovery recovery, CancellationToken token)
+    {
+        var before = await ReadFeedback(token).ConfigureAwait(false);
+        await RecordAsync("color-recovery-initial", before, token).ConfigureAwait(false);
+        if (before.DeviceSaturation == 0 && before.HomeSaturation == 0)
+        {
+            await RecordAsync("color-recovery-skipped", new { Reason = "AlreadyZero" }, token).ConfigureAwait(false);
+            return;
+        }
+
+        RequireActiveColor(before);
+        if (Math.Abs(before.DeviceBrightness - before.HomeBrightness) > recovery.BrightnessTolerance)
+            throw new InvalidOperationException("Physical and Home brightness disagree before colour recovery.");
+        if (before.DeviceSaturation != 0)
+        {
+            using var setDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            setDeadline.CancelAfter(recovery.FeedbackTimeout);
+            await verifyOwnership(setDeadline.Token).ConfigureAwait(false);
+            await recovery.SetDeviceZeroSaturation(setDeadline.Token).ConfigureAwait(false);
+        }
+
+        var physicalZero = await WaitForFeedbackAsync(state =>
+        {
+            RequireActiveColor(state);
+            if (state.DeviceHue != before.DeviceHue)
+                throw new InvalidOperationException("Setting zero saturation changed physical hue.");
+            if (Math.Abs(state.DeviceBrightness - before.DeviceBrightness) > recovery.BrightnessTolerance)
+                throw new InvalidOperationException("Setting zero saturation changed physical brightness.");
+            return state.DeviceSaturation == 0;
+        }, token).ConfigureAwait(false);
+        await RecordAsync("color-recovery-physical-zero", physicalZero, token).ConfigureAwait(false);
+
+        // A polling driver may already have published zero. Avoid an unnecessary brightness change.
+        if (physicalZero.HomeSaturation == 0)
+        {
+            await RecordAsync("color-recovery-synchronized", new { RefreshRequired = false }, token).ConfigureAwait(false);
+            return;
+        }
+
+        // The refresh must be a distinct positive level on both sides, never a dimmer-off command.
+        if (Math.Abs(physicalZero.DeviceBrightness - recovery.RefreshBrightness) <= recovery.BrightnessTolerance ||
+            Math.Abs(physicalZero.HomeBrightness - recovery.RefreshBrightness) <= recovery.BrightnessTolerance)
+            throw new InvalidOperationException("Choose a distinct nonzero brightness for colour recovery.");
+
+        using (var refreshDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            refreshDeadline.CancelAfter(recovery.FeedbackTimeout);
+            await verifyOwnership(refreshDeadline.Token).ConfigureAwait(false);
+            await recovery.SetHomeBrightnessAndVerifyUi(recovery.RefreshBrightness, refreshDeadline.Token).ConfigureAwait(false);
+        }
+
+        var refreshed = await WaitForFeedbackAsync(state =>
+        {
+            RequireActiveColor(state);
+            if (state.DeviceHue != before.DeviceHue)
+                throw new InvalidOperationException("Brightness refresh changed physical hue.");
+            if (state.DeviceSaturation != 0)
+                throw new InvalidOperationException("Brightness refresh changed the zero physical saturation.");
+            return state.HomeSaturation == 0 &&
+                Math.Abs(state.DeviceBrightness - recovery.RefreshBrightness) <= recovery.BrightnessTolerance &&
+                Math.Abs(state.HomeBrightness - recovery.RefreshBrightness) <= recovery.BrightnessTolerance;
+        }, token).ConfigureAwait(false);
+        await RecordAsync("color-recovery-synchronized", new { RefreshRequired = true, Feedback = refreshed }, token).ConfigureAwait(false);
+
+        async Task<MacColorFeedback> ReadFeedback(CancellationToken ct)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(recovery.FeedbackTimeout);
+            await verifyOwnership(deadline.Token).ConfigureAwait(false);
+            var state = await recovery.ReadFeedback(deadline.Token).ConfigureAwait(false);
+            ArgumentNullException.ThrowIfNull(state);
+            state.Validate();
+            return state;
+        }
+
+        async Task<MacColorFeedback> WaitForFeedbackAsync(Func<MacColorFeedback, bool> predicate, CancellationToken ct)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(recovery.FeedbackTimeout);
+            while (true)
+            {
+                // Keep the exclusively owned Mac2 session alive during independent feedback waits.
+                await ReadAsync(deadline.Token).ConfigureAwait(false);
+                var state = await ReadFeedback(deadline.Token).ConfigureAwait(false);
+                if (predicate(state)) return state;
+                await Task.Delay(250, deadline.Token).ConfigureAwait(false);
+            }
+        }
+
+        static void RequireActiveColor(MacColorFeedback state)
+        {
+            if (!state.DeviceOn || !state.HomeOn || !state.DeviceColorMode || !state.HomeColorMode ||
+                state.DeviceBrightness <= 0 || state.HomeBrightness <= 0)
+                throw new InvalidOperationException("Zero saturation recovery requires an on, active HSV light in the device and Home.");
+        }
+    }
+
     private string Next(string label)
     {
         if (string.IsNullOrWhiteSpace(label) || label.Length > 60 || label.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
